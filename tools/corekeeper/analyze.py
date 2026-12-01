@@ -198,24 +198,20 @@ def inspect_managed(path, out, disasm):
     with (out/"contracts.tsv").open("w",newline="",encoding="utf-8") as f:
         w=csv.writer(f,delimiter="\t"); w.writerow(["kind","type","member","raw_signature","il_rva","il_bytes","raw_il_sha256"]); w.writerows(records)
     if disasm and commands:
-        # Small batches limit command size and analysis time. No global aa/aaa.
+        # One Rizin command per invocation; do not accept echoed commands as instructions.
         with (out/"cil.txt").open("w",encoding="utf-8") as result:
-            for start in range(0,len(commands),12):
-                batch=commands[start:start+12]; args=[]
-                for k,c in enumerate(batch):
-                    args.extend(["?e CK_METHOD_%d"%(start+k),c])
-                tmp=out/"rizin-batch.tmp"
-                rc=command([RZ,"-q","-a","cil","-e","scr.color=0","-c","; ".join(args+["q"]),path],tmp,120)
+            for k,c in enumerate(commands):
+                tmp=out/"rizin-method.tmp"
+                rc=command([RZ,"-q","-a","cil","-e","scr.color=0","-c",c,path],tmp,60)
                 data=tmp.read_text(errors="replace"); tmp.unlink()
+                result.write("\nMETHOD "+repr(labels[k])+"\n")
                 for line in data.splitlines():
-                    hit=re.search(r"CK_METHOD_(\d+)",line)
-                    if hit: result.write("\nMETHOD "+repr(labels[int(hit.group(1))])+"\n")
                     tok=TOKEN_RE.search(line)
                     result.write(line+(" ; "+m.token(int(tok.group(1),16)) if tok else "")+"\n")
-                if rc or not data.strip(): raise RuntimeError("Rizin CIL analysis failed")
-                for k in range(start, start+len(batch)):
-                    if not re.search(r"CK_METHOD_%d\b" % k, data):
-                        raise RuntimeError("Missing Rizin method marker %d" % k)
+                addr=int(labels[k][2],16)
+                # Rizin must return at least one actual disassembly row at the method start.
+                if rc or re.search(r"(?im)^\s*(?:ERROR|FATAL)\s*:",data) or not re.search(r"(?im)^\s*(?:[|│ ]*)0x0*%x\b[^\n]*\S"%addr,data):
+                    raise RuntimeError("Rizin CIL disassembly not verified: "+repr(labels[k]))
     return records, len(commands)
 
 def native_inventory(path, out, requested):
@@ -275,13 +271,29 @@ def native_inventory(path, out, requested):
         for name,ordinal,rva,kind in exports:
             writer.writerow([name,ordinal,hex(rva),kind,hex(unwind[rva][0]) if rva in unwind else ""])
     needles=re.compile(r"pathfind|bfsjob|astarjob|visualsmooth|petwalk|renderorigo|roundposition|localtransform|physicscollider",re.I)
-    runtime=re.compile(r"^(?:_?burst_(?:initialize|shutdown|get|set|abort|log|register|resolve|compile)|burst_initialize)",re.I)
+    runtime=re.compile(r"^(?:_?burst[._](?:initialize|shutdown|get|set|abort|log|register|resolve|compile))$",re.I)
     relevant=[(name,rva) for name,_,rva,kind in exports if kind=="code" and needles.search(name)]
     support=[(name,rva) for name,_,rva,kind in exports if kind=="code" and runtime.search(name)]
     selected={}
     for name,rva in relevant+support:
         if len(selected)>=12: break
-        selected.setdefault(rva,name)
+        # Do not attempt giant initialization functions without a proven project-specific edge.
+        if unwind.get(rva,(rva+128,0))[0]-rva<=4096:
+            selected.setdefault(rva,name)
+    # Search the managed binaries for exact ASCII or UTF-16 export IDs.
+    # Hits are evidence of a literal association only, never of a particular method.
+    ids={name.lower():rva for name,_,rva,kind in exports if kind=="code" and re.fullmatch(r"[0-9a-fA-F]{32}",name)}
+    hits=[]
+    for dll in sorted(path.parent.glob("*.dll")):
+        if dll==path: continue
+        data=dll.read_bytes()
+        for pattern,encoding in [(rb"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])","ascii"),(rb"(?:[0-9a-fA-F]\x00){32}","utf-16le")]:
+            for match in re.finditer(pattern,data):
+                key=match.group().decode(encoding).lower()
+                if key in ids: hits.append((dll.name,hex(match.start()),encoding,key,hex(ids[key])))
+    with (out/"native-managed-literal-hits.tsv").open("w",encoding="utf-8",newline="") as f:
+        writer=csv.writer(f,delimiter="\t"); writer.writerow(["assembly","file_offset","encoding","export_id","native_rva"]); writer.writerows(hits)
+    # Do not equate literal matches with job ownership; report them for subsequent xref validation.
     if requested!="none":
         selected={int(x,16):"explicit_rva" for x in requested.split(",")}
         if any(not executable(r) for r in selected): raise ValueError("Requested native RVA is not executable")
@@ -303,6 +315,7 @@ def native_inventory(path, out, requested):
         f"image_base={base:#x}\nnamed_exports={len(exports)}\nunwind_entries={len(unwind)}\n"
         f"project_named_exports={len(relevant)}\nruntime_named_exports={len(support)}\n"
         f"selected_targets={len(selected)}\n"
+        f"managed_export_literal_hits={len(hits)}\n"
         "Hashed exports are not assigned to managed jobs without independent mapping evidence.\n",
         encoding="utf-8")
     return ",".join(hex(r) for r in selected) or "none",len(exports),len(unwind),len(relevant),len(selected)
