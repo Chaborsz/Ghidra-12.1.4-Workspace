@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag containing CoreKeeper.7z'
+        description: 'Release tag containing UnityPlayer.7z'
         required: true
         default: 'corekeeper'
       player_sha256:
@@ -45,7 +45,7 @@ jobs:
       - name: Configure runner paths
         shell: bash
         run: |
-          printf 'COREKEEPER_ARCHIVE=%s/CoreKeeper.7z\nRIZIN_WORKSPACE_CACHE=%s/rizin-cache\nCOREKEEPER_PLAYER_ARCHIVE=%s/UnityPlayer.7z\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'RIZIN_WORKSPACE_CACHE=%s/rizin-cache\nCOREKEEPER_PLAYER_ARCHIVE=%s/UnityPlayer.7z\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Verify toolchain
         shell: bash
         run: |
@@ -69,8 +69,8 @@ jobs:
           [[ "$PLAYER_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]
           curl --fail --location --retry 3 --connect-timeout 20 --max-time 600 \
             "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/UnityPlayer.7z" \
-            --output "$COREKEEPER_BURST_ARCHIVE"
-          printf '%s  %s\n' "${PLAYER_SHA256,,}" "$COREKEEPER_BURST_ARCHIVE" | sha256sum -c -
+            --output "$COREKEEPER_PLAYER_ARCHIVE"
+          printf '%s  %s\n' "${PLAYER_SHA256,,}" "$COREKEEPER_PLAYER_ARCHIVE" | sha256sum -c -
       - name: Audit native internal-call registration
         shell: bash
         run: |
