@@ -115,8 +115,8 @@ def main():
         if not slots:errors.append("No dispatcher slot candidates")
         # The global initializer is the only large code range decoded by this audit.
         init=ex.get("burst.initialize")
-        if init is None or init not in uw or not 0<uw[init]-init<=262144:
-            raise RuntimeError("No bounded global initializer")
+        if init is None or init not in uw or not 0<uw[init]-init<=524288:
+            raise RuntimeError("No bounded global initializer: "+repr((init,uw.get(init))))
         ins=objdump(pe,init,uw[init],out/"global-initializer-objdump.txt")
         summary.append(f"Global initializer RVA={init:#x}; unwind end={uw[init]:#x}; instructions={len(ins)}")
         stores=[];pairs=[];refs=[]
