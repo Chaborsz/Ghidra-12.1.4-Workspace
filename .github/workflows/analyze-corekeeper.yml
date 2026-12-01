@@ -32,8 +32,6 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.release_tag || 'corekeeper' }}
       ARCHIVE_SHA256: ${{ inputs.archive_sha256 || '783668e4f24054d9243fd86d3f2fb5b8ddb574d462f3429d2e45d032f472bcc3' }}
-      COREKEEPER_ARCHIVE: ${{ runner.temp }}/CoreKeeper.7z
-      RIZIN_WORKSPACE_CACHE: ${{ runner.temp }}/rizin-cache
     steps:
       - name: Checkout workspace
         uses: actions/checkout@v4
@@ -45,6 +43,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Configure runner paths
+        shell: bash
+        run: |
+          printf 'COREKEEPER_ARCHIVE=%s/CoreKeeper.7z\nRIZIN_WORKSPACE_CACHE=%s/rizin-cache\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Verify toolchain
         shell: bash
         run: |
