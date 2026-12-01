@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Inspect exact signature-to-export-name chain identified in Ghidra. Static only."""
 import analyze as a
-from audit_burst_slots import PE,tsv,rizin
+from audit_burst_slots import PE,tsv
 from audit_unityplayer import decode,rip_target
 from trace_unityplayer_icalls import DLL_SHA
 import capstone as cs
@@ -14,9 +14,33 @@ FORMAT=0x649030
 SIG=0x2d5bc0
 LOOKUP=0x2d73f0
 TYPE_NAME=0x75c450
-ROOTS={HASH:"128-bit signature hash",FORMAT:"export name formatting",SIG:"method signature construction",TYPE_NAME:"type name conversion"}
+ROOTS={HASH:"128-bit signature hash",0xa26530:"short hash path",FORMAT:"export name formatting",SIG:"method signature construction",TYPE_NAME:"type name conversion"}
 MAX_CHILDREN=12
 MAX_BYTES=512*1024
+
+
+def verified_rizin_sample(pe,r,n,path,dis):
+    # Capstone determines a whole-instruction sample length. Rizin independently
+    # verifies all instruction starts; accept decorative Unicode branch glyphs,
+    # not arbitrary text, warnings, or an invalid mnemonic.
+    seq=[]
+    for i in dis.disasm(pe.read(r,min(n,128)),pe.base+r):
+        if i.address!=pe.base+r+sum(x.size for x in seq):break
+        seq.append(i)
+        if sum(x.size for x in seq)>=64:break
+    if not seq or seq[0].address!=pe.base+r:raise RuntimeError("No complete sample")
+    length=sum(x.size for x in seq)
+    rc=a.command([a.RZ,"-q","-e","scr.color=0","-c",f"pD {length} @ 0x{pe.base+r:x}",pe.path],path,120)
+    txt=path.read_text(errors="replace")
+    if rc or re.search(r"(?im)^\s*(?:ERROR|FATAL)\s*:",txt):
+        raise RuntimeError("Rizin process error at "+hex(r))
+    rows={}
+    for line in txt.splitlines():
+        m=re.match(r"^[\s\u2500-\u257f|<>]*0x([0-9a-fA-F]+)\s+([a-zA-Z][a-zA-Z0-9_.]*)\b",line)
+        if m:rows[int(m.group(1),16)]=m.group(2).lower()
+    missing=[hex(i.address) for i in seq if rows.get(i.address,"invalid") in ("invalid","illegal","unaligned")]
+    if missing:raise RuntimeError("Rizin instruction boundary mismatch at "+hex(r)+": "+",".join(missing))
+    return len(seq)
 
 def main():
     out=Path(sys.argv[1]).resolve();out.mkdir(exist_ok=True,parents=True)
@@ -57,7 +81,8 @@ def main():
             if not pe.executable(r):raise RuntimeError("Invalid root "+hex(r))
             if r not in uw:
                 # A leaf may lack unwind metadata; inspect only entry window.
-                rizin(pe,r,128,out/f"rizin-entry-{r:x}.txt");checks+=1
+                try:verified_rizin_sample(pe,r,128,out/f"rizin-entry-{r:x}.txt",dis);checks+=1
+                except Exception as e:errors.append(str(e))
                 chosen.append(r);continue
             n=uw[r]-r
             if not 0<n<=MAX_BYTES:raise RuntimeError("Root range invalid")
@@ -76,9 +101,10 @@ def main():
                         direct=next((o.imm-pe.base for o in i.operands if o.type==X86_OP_IMM),None)
                         if direct is not None and r<=direct<uw[r] and cs.CS_GRP_JUMP in i.groups:continue
                         edges.append((r,at,direct,i.mnemonic+" "+i.op_str))
-                        if r in (HASH,FORMAT) and direct is not None and pe.executable(direct) and direct not in ROOTS and direct not in children:
+                        if r in (HASH,FORMAT,0xa26530) and direct is not None and pe.executable(direct) and direct not in ROOTS and direct not in children:
                             children.append(direct)
-            rizin(pe,r,min(n,128),out/f"rizin-entry-{r:x}.txt");checks+=1
+            try:verified_rizin_sample(pe,r,min(n,128),out/f"rizin-entry-{r:x}.txt",dis);checks+=1
+            except Exception as e:errors.append(str(e))
             chosen.append(r)
         for r in children[:MAX_CHILDREN]:
             if r not in uw or not 0<uw[r]-r<=65536 or budget+uw[r]-r>MAX_BYTES:continue
