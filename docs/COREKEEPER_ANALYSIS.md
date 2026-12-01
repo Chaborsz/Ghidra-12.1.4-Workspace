@@ -1,6 +1,6 @@
 # Core Keeper — release-based headless analysis
 
-Run [Core Keeper - Ghidra and Rizin analysis](../.github/workflows/analyze-corekeeper.yml) on GitHub Actions (Ubuntu 24.04). It also runs on main when the analysis workflow or scripts change.
+Run [Core Keeper - Ghidra and Rizin analysis](../.github/workflows/analyze-corekeeper.yml) on GitHub Actions (Ubuntu 24.04). Select the temporary branch, not main. It also runs on the temporary branch `tmp/corekeeper-1.3.1.0-analysis` when the analysis workflow or scripts change.
 
 The default public release is tag `corekeeper`, asset `CoreKeeper.7z`, SHA-256 `783668e4f24054d9243fd86d3f2fb5b8ddb574d462f3429d2e45d032f472bcc3`. For a later release, provide its tag and exact SHA-256 via Run workflow. The hash is checked before extraction. No token or self-hosted runner is required. Public release assets and Actions reports are accessible to other users; only publish content you are authorized to redistribute. Reports contain targeted CIL and binary metadata, and expire after three days. The archive and extracted DLLs are not included in the report artifact.
 
