@@ -1,0 +1,44 @@
+name: Core Keeper - Ghidra and Rizin analysis
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corekeeper-local-analysis
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    # This is a public repository. Use a dedicated, trusted local runner.
+    # Never upload the game or its disassembly/decompilation as public artifacts.
+    runs-on: [self-hosted, linux, x64, corekeeper]
+    timeout-minutes: 90
+    steps:
+      - name: Checkout pinned workspace
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Analyze local game archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          : "$COREKEEPER_ARCHIVE"
+          test -f "$COREKEEPER_ARCHIVE"
+          command -v python3 >/dev/null
+          command -v java >/dev/null
+          java -version 2>&1 | grep -E 'version "21([."]|$)' >/dev/null
+          REPORT_ROOT="$(realpath -m "$COREKEEPER_REPORT_ROOT")"
+          case "$REPORT_ROOT/" in "$GITHUB_WORKSPACE/"*) echo 'Report root must be outside the checkout.' >&2; exit 1;; esac
+          test -d "$REPORT_ROOT"
+          REPORT_DIR="$(mktemp -d "$REPORT_ROOT/corekeeper-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-XXXXXX")"
+          if python3 tools/corekeeper/analyze.py "$REPORT_DIR" >"$REPORT_DIR/runner.log" 2>&1; then
+            echo 'Core Keeper static analysis completed. Reports are stored locally on the dedicated runner.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Core Keeper analysis incomplete. Inspect the private local runner report and runner.log.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
