@@ -102,6 +102,7 @@ def main():
         paths=a.extract(Path(os.environ["COREKEEPER_ARCHIVE"]),managed,mr,MANAGED,REQUIRED)
         a.extract(Path(os.environ["COREKEEPER_BURST_ARCHIVE"]),native,nr,{"lib_burst_generated.dll"},{"lib_burst_generated.dll"})
         dll=native/"lib_burst_generated.dll"
+        dll=dll.rename(managed/dll.name)
         (nr/"sha256.txt").write_text(a.sha(dll)+"\n")
         # Same verified PE parser as preceding run; no global code analysis.
         _,ne,nu,nm,nt=a.native_inventory(dll,nr,"none")
@@ -113,6 +114,7 @@ def main():
             if h: groups[h.group()].add(r["name"].replace(h.group(),"HASH"))
         write_tsv(nr/"export-families.tsv",["export_id","family_members"],((h,len(s)) for h,s in sorted(groups.items())))
         summary.append(f"Native named exports={ne}; unwind={nu}; hash families={len(groups)}; complete 9-member families={sum(len(s)==9 for s in groups.values())}")
+        summary.append("Managed ASCII/UTF16 hash literal hits="+str(len(rows(nr/"native-managed-literal-hits.tsv"))))
         summary.append("Managed raw binary hash literal hits="+str(binary_hash_hits([managed/n for n in paths],ids,nr/"managed-binary-hash-hits.tsv")))
         summary.append("Native .rdata/.data project literal hits="+str(rdata_hits(dll,nr/"native-project-literals.tsv")))
         for name in paths:
