@@ -58,7 +58,7 @@ def command(args, output, seconds=180):
             f.write("\nTIMEOUT\n")
             return 124
 
-def extract(archive, dest, report):
+def extract(archive, dest, report, selection=SELECT, required=REQUIRED):
     seven = shutil.which("7zz") or shutil.which("7z")
     if not seven:
         raise RuntimeError("7zz/7z is required")
@@ -70,7 +70,7 @@ def extract(archive, dest, report):
         if "Path" not in info or "CRC" not in info or not info["CRC"]:
             continue
         name = PurePosixPath(info["Path"].replace("\\", "/")).name
-        if name not in SELECT:
+        if name not in selection:
             continue
         path = PurePosixPath(info["Path"].replace("\\", "/"))
         if path.is_absolute() or ".." in path.parts or "\n" in info["Path"]:
@@ -78,8 +78,8 @@ def extract(archive, dest, report):
         if name in entries:
             raise RuntimeError("Ambiguous archive member: " + name)
         entries[name] = info["Path"]
-    if not REQUIRED.issubset(entries):
-        raise RuntimeError("Missing critical DLLs: " + ", ".join(sorted(REQUIRED - entries.keys())))
+    if not required.issubset(entries):
+        raise RuntimeError("Missing critical DLLs: " + ", ".join(sorted(required - entries.keys())))
     dest.mkdir()
     listfile = dest.parent / (dest.name + ".members")
     listfile.write_text("\n".join(entries.values()) + "\n", encoding="utf-8")
@@ -218,9 +218,99 @@ def inspect_managed(path, out, disasm):
                         raise RuntimeError("Missing Rizin method marker %d" % k)
     return records, len(commands)
 
+def native_inventory(path, out, requested):
+    """Use PE export and x64 unwind metadata, not a global speculative .text scan."""
+    b=path.read_bytes(); pe=u32(b,60)
+    if b[pe:pe+4]!=b"PE\0\0" or u16(b,pe+4)!=0x8664 or u16(b,pe+24)!=0x20b:
+        raise ValueError("Expected native AMD64 PE32+")
+    opt=pe+24; base=struct.unpack_from("<Q",b,opt+24)[0]; dd=opt+112
+    ns=u16(b,pe+6); sec=opt+u16(b,pe+20)
+    sections=[]
+    for i in range(ns):
+        o=sec+40*i
+        name=b[o:o+8].split(b"\0")[0].decode(errors="replace")
+        vs,va,raw,ptr=struct.unpack_from("<IIII",b,o+8)
+        flags=u32(b,o+36)
+        sections.append((name,va,vs,raw,ptr,flags))
+    def off(rva,n=1):
+        for _,va,vs,raw,ptr,_ in sections:
+            if va<=rva and rva+n<=va+raw and ptr+rva-va+n<=len(b):
+                return ptr+rva-va
+        raise ValueError("Unmapped native RVA "+hex(rva))
+    def executable(rva):
+        return any(va<=rva<va+min(vs or raw,raw) and flags&0x20000000
+                   for _,va,vs,raw,ptr,flags in sections)
+    def string(rva):
+        o=off(rva); end=b.find(b"\0",o,min(o+4096,len(b)))
+        if end<0: raise ValueError("Unterminated export name")
+        return b[o:end].decode("ascii",errors="replace")
+    er,esz=struct.unpack_from("<II",b,dd)
+    pr,psz=struct.unpack_from("<II",b,dd+24)
+    unwind={}
+    if pr and psz:
+        if psz%12: raise ValueError("Invalid x64 exception directory size")
+        o=off(pr,psz)
+        for i in range(0,psz,12):
+            start,end,info=struct.unpack_from("<III",b,o+i)
+            if start and end>start and executable(start):
+                unwind[start]=(end,info)
+    with (out/"native-unwind.tsv").open("w",encoding="utf-8") as f:
+        f.write("begin_rva\tend_rva\tunwind_rva\n")
+        for start,(end,info) in sorted(unwind.items()):
+            f.write(f"{start:08x}\t{end:08x}\t{info:08x}\n")
+    exports=[]
+    if er and esz:
+        eo=off(er,40)
+        ordinal,nfunc,nname,func,names,ords=struct.unpack_from("<IIIIII",b,eo+16)
+        if nfunc>1000000 or nname>1000000: raise ValueError("Excessive export count")
+        fo,no,oo=off(func,nfunc*4),off(names,nname*4),off(ords,nname*2)
+        for i in range(nname):
+            ix=u16(b,oo+2*i)
+            if ix>=nfunc: raise ValueError("Bad export ordinal")
+            name=string(u32(b,no+4*i)); rva=u32(b,fo+4*ix)
+            kind="forwarder" if er<=rva<er+esz else "code" if executable(rva) else "noncode"
+            exports.append((name,ordinal+ix,rva,kind))
+    with (out/"native-exports.tsv").open("w",encoding="utf-8",newline="") as f:
+        writer=csv.writer(f,delimiter="\t"); writer.writerow(["name","ordinal","rva","kind","unwind_end"])
+        for name,ordinal,rva,kind in exports:
+            writer.writerow([name,ordinal,hex(rva),kind,hex(unwind[rva][0]) if rva in unwind else ""])
+    needles=re.compile(r"pathfind|bfsjob|astarjob|visualsmooth|petwalk|renderorigo|roundposition|localtransform|physicscollider",re.I)
+    runtime=re.compile(r"^(?:_?burst_(?:initialize|shutdown|get|set|abort|log|register|resolve|compile)|burst_initialize)",re.I)
+    relevant=[(name,rva) for name,_,rva,kind in exports if kind=="code" and needles.search(name)]
+    support=[(name,rva) for name,_,rva,kind in exports if kind=="code" and runtime.search(name)]
+    selected={}
+    for name,rva in relevant+support:
+        if len(selected)>=12: break
+        selected.setdefault(rva,name)
+    if requested!="none":
+        selected={int(x,16):"explicit_rva" for x in requested.split(",")}
+        if any(not executable(r) for r in selected): raise ValueError("Requested native RVA is not executable")
+    for option,filename in [("-E","rizin-native-exports.txt"),("-S","rizin-native-sections.txt")]:
+        if command([RZBIN,option,path],out/filename,180):
+            raise RuntimeError("Rizin native inventory failed: "+option)
+    with (out/"native-targets.tsv").open("w",encoding="utf-8") as f:
+        f.write("rva\tname\tbasis\n")
+        for rva,name in selected.items():
+            f.write(f"{rva:08x}\t{name}\t{'explicit' if name=='explicit_rva' else 'named export'}\n")
+    for rva,name in selected.items():
+        # A bounded independently disassembled window; not a full function boundary claim.
+        size=min(128,unwind.get(rva,(rva+128,0))[0]-rva)
+        if command([RZ,"-q","-e","scr.color=0","-c",
+                    "pD %d @ 0x%x; q"%(size,base+rva),path],
+                   out/("rizin-native-%08x.txt"%rva),90):
+            raise RuntimeError("Rizin native disassembly failed")
+    (out/"native-summary.txt").write_text(
+        f"image_base={base:#x}\nnamed_exports={len(exports)}\nunwind_entries={len(unwind)}\n"
+        f"project_named_exports={len(relevant)}\nruntime_named_exports={len(support)}\n"
+        f"selected_targets={len(selected)}\n"
+        "Hashed exports are not assigned to managed jobs without independent mapping evidence.\n",
+        encoding="utf-8")
+    return ",".join(hex(r) for r in selected) or "none",len(exports),len(unwind),len(relevant),len(selected)
+
 def main():
     report=Path(sys.argv[1]).resolve()
     archive=Path(os.environ["COREKEEPER_ARCHIVE"]).expanduser().resolve(strict=True)
+    burst_archive=os.environ.get("COREKEEPER_BURST_ARCHIVE","").strip()
     baseline=os.environ.get("COREKEEPER_BASELINE","").strip()
     rvas=os.environ.get("COREKEEPER_NATIVE_RVAS","").strip() or "none"
     if rvas!="none" and (not re.fullmatch(r"(?:0[xX])?[0-9a-fA-F]{1,16}(?:,(?:0[xX])?[0-9a-fA-F]{1,16}){0,15}",rvas)):
@@ -232,6 +322,17 @@ def main():
             dest=work/tag; rep=report/tag; rep.mkdir()
             (rep/"archive.sha256").write_text(sha(src)+"\n")
             names=extract(src,dest,rep)
+            if tag=="current" and burst_archive:
+                burst_src=Path(burst_archive).expanduser().resolve(strict=True)
+                burst_rep=report/"burst-archive"; burst_rep.mkdir()
+                (burst_rep/"archive.sha256").write_text(sha(burst_src)+"\n")
+                burst_dest=work/"burst"
+                name="lib_burst_generated.dll"
+                extract(burst_src,burst_dest,burst_rep,{name},{name})
+                if name in names:
+                    if sha(dest/name)!=sha(burst_dest/name): raise ValueError("Conflicting Burst DLL copies")
+                else:
+                    shutil.move(str(burst_dest/name),str(dest/name)); names=sorted(names+[name])
             hashes=current_hashes if tag=="current" else baseline_hashes
             for name in names:
                 p=dest/name; out=rep/name; out.mkdir(); hashes[name]=sha(p)
@@ -245,18 +346,30 @@ def main():
                 if tag!="current": continue
                 if command([RZBIN,"-I",p],out/"rizin-info.txt",90):
                     errors.append(name+": rz-bin info failed")
+                native_rvas=rvas
+                if native:
+                    try:
+                        native_rvas,ne,nu,nm,nt=native_inventory(p,out,rvas)
+                        summary.append(f"Native Burst: {ne} named exports, {nu} unwind entries, {nm} project-name matches, {nt} targets")
+                    except Exception as e:
+                        errors.append(name+": native inventory failed: "+str(e)); native_rvas="none"
                 if name in GHIDRA_TARGETS:
                     project=work/"project"; project.mkdir(exist_ok=True)
                     rc=command(["bash",GHIDRA,project,"CK","-import",p,"-noanalysis",
                                 "-scriptPath",ROOT/"ghidra_scripts","-postScript","CoreKeeperTargeted.java",
-                                out/"ghidra.txt",rvas if native else "none",
+                                out/"ghidra.txt",native_rvas if native else "none",
                                 "none" if native else out/"contracts.tsv",
                                 "-log",out/"ghidra.log","-scriptlog",out/"ghidra-script.log",
-                                "-deleteProject"],out/"ghidra-console.txt",300)
+                                "-deleteProject"],out/"ghidra-console.txt",1200 if native else 300)
                     if rc or not (out/"ghidra.txt").is_file() or "CK_GHIDRA_COMPLETE" not in (out/"ghidra.txt").read_text(errors="replace"):
                         errors.append(name+": Ghidra targeted pass failed or incomplete")
                     else:
-                        summary.append(name+": Ghidra PE inventory and IL-byte cross-check completed" if not native else name+": Ghidra native targeted pass completed")
+                        summary.append(name+": Ghidra PE inventory and IL-byte cross-check completed" if not native else name+": Ghidra native PE/targeted pass completed")
+                        if native:
+                            body=(out/"ghidra.txt").read_text(errors="replace")
+                            failed=sum(body.count(s) for s in ("DECOMPILE_INCOMPLETE","FUNCTION_NOT_RECOVERED","REJECTED_NON_EXECUTABLE_RVA"))
+                            summary.append(f"Native Ghidra: {body.count(chr(10)+'FUNCTION ')} recovered target entries; {failed} incomplete or rejected")
+                            if failed: errors.append("Native Ghidra target decompilation incomplete")
             if tag=="current" and "lib_burst_generated.dll" not in names:
                 summary.append("Native Burst DLL absent: native decompilation not performed.")
     if baseline:
