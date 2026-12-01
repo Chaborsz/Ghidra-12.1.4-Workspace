@@ -2,97 +2,43 @@ name: Core Keeper - Ghidra and Rizin analysis
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: 'Release tag containing CoreKeeper.7z'
-        required: true
-        default: 'corekeeper'
-      archive_sha256:
-        description: 'Expected SHA-256 of CoreKeeper.7z'
-        required: true
-        default: '783668e4f24054d9243fd86d3f2fb5b8ddb574d462f3429d2e45d032f472bcc3'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/analyze-corekeeper.yml'
-      - 'tools/corekeeper/analyze.py'
-      - 'ghidra_scripts/CoreKeeperTargeted.java'
 
 permissions:
   contents: read
 
 concurrency:
-  group: corekeeper-release-analysis
+  group: corekeeper-local-analysis
   cancel-in-progress: false
 
 jobs:
   analyze:
-    runs-on: ubuntu-24.04
+    # This is a public repository. Use a dedicated, trusted local runner.
+    # Never upload the game or its disassembly/decompilation as public artifacts.
+    runs-on: [self-hosted, linux, x64, corekeeper]
     timeout-minutes: 90
-    env:
-      RELEASE_TAG: ${{ inputs.release_tag || 'corekeeper' }}
-      ARCHIVE_SHA256: ${{ inputs.archive_sha256 || '783668e4f24054d9243fd86d3f2fb5b8ddb574d462f3429d2e45d032f472bcc3' }}
-      COREKEEPER_ARCHIVE: ${{ runner.temp }}/CoreKeeper.7z
-      RIZIN_WORKSPACE_CACHE: ${{ runner.temp }}/rizin-cache
     steps:
-      - name: Checkout workspace
+      - name: Checkout pinned workspace
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Configure JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Verify toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! command -v 7zz >/dev/null && ! command -v 7z >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y p7zip-full
-          fi
-          python3 --version
-          java -version
-          chmod +x ghidra_12.1.4_PUBLIC/support/{analyzeHeadless,launch.sh}
-          chmod +x tools/rizin/{rizin,rz-bin,launch.sh}
-          ./tools/rizin/rizin -v
-          python3 -m py_compile tools/corekeeper/analyze.py
-      - name: Download and verify public release asset
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]
-          [[ "$ARCHIVE_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]
-          curl --fail --location --retry 3 --connect-timeout 20 --max-time 600 \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/CoreKeeper.7z" \
-            --output "$COREKEEPER_ARCHIVE"
-          printf '%s  %s\n' "${ARCHIVE_SHA256,,}" "$COREKEEPER_ARCHIVE" | sha256sum -c -
-      - name: Ghidra and Rizin targeted analysis
+      - name: Analyze local game archive
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          REPORT_DIR="$RUNNER_TEMP/corekeeper-report"
-          mkdir -p "$REPORT_DIR"
-          printf 'release_tag=%s\narchive_sha256=%s\nworkspace_commit=%s\n' \
-            "$RELEASE_TAG" "$ARCHIVE_SHA256" "$GITHUB_SHA" > "$REPORT_DIR/PROVENANCE.txt"
-          python3 tools/corekeeper/analyze.py "$REPORT_DIR" >"$REPORT_DIR/runner.log" 2>&1
-      - name: Analysis status
-        if: always()
-        shell: bash
-        run: |
-          if test -f "$RUNNER_TEMP/corekeeper-report/SUMMARY.txt"; then
-            cat "$RUNNER_TEMP/corekeeper-report/SUMMARY.txt" >> "$GITHUB_STEP_SUMMARY"
+          : "$COREKEEPER_ARCHIVE"
+          test -f "$COREKEEPER_ARCHIVE"
+          command -v python3 >/dev/null
+          command -v java >/dev/null
+          java -version 2>&1 | grep -E 'version "21([."]|$)' >/dev/null
+          REPORT_ROOT="$(realpath -m "$COREKEEPER_REPORT_ROOT")"
+          case "$REPORT_ROOT/" in "$GITHUB_WORKSPACE/"*) echo 'Report root must be outside the checkout.' >&2; exit 1;; esac
+          test -d "$REPORT_ROOT"
+          REPORT_DIR="$(mktemp -d "$REPORT_ROOT/corekeeper-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-XXXXXX")"
+          if python3 tools/corekeeper/analyze.py "$REPORT_DIR" >"$REPORT_DIR/runner.log" 2>&1; then
+            echo 'Core Keeper static analysis completed. Reports are stored locally on the dedicated runner.' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo 'Analysis did not reach its final summary; see job status and available report.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Core Keeper analysis incomplete. Inspect the private local runner report and runner.log.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-      - name: Upload reports only
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: corekeeper-analysis-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/corekeeper-report/
-          if-no-files-found: warn
-          retention-days: 3

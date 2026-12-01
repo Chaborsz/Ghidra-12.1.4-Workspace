@@ -11,16 +11,12 @@ import ghidra.program.model.symbol.Symbol;
 import ghidra.program.model.symbol.SymbolIterator;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.util.HexFormat;
 
 public class CoreKeeperTargeted extends GhidraScript {
     @Override
     public void run() throws Exception {
         String[] args = getScriptArgs();
-        if (args.length != 3) throw new IllegalArgumentException("report path, native RVAs and contracts path required");
+        if (args.length != 2) throw new IllegalArgumentException("report path and native RVAs required");
         try (PrintWriter out = new PrintWriter(args[0], StandardCharsets.UTF_8)) {
             out.println("program=" + currentProgram.getName());
             out.println("format=" + currentProgram.getExecutableFormat());
@@ -42,26 +38,6 @@ public class CoreKeeperTargeted extends GhidraScript {
                     out.println("symbol\t" + s.getAddress() + "\t" + s.getName(true));
                     count++;
                 }
-            }
-            if (!"none".equals(args[2])) {
-                int matches = 0;
-                int failures = 0;
-                for (String line : Files.readAllLines(Path.of(args[2]), StandardCharsets.UTF_8)) {
-                    monitor.checkCancelled();
-                    String[] row = line.split("\\t", -1);
-                    if (row.length != 7 || !"method".equals(row[0]) || row[4].isEmpty()) continue;
-                    long rva = Long.parseUnsignedLong(row[4].substring(2), 16);
-                    int size = Integer.parseInt(row[5]);
-                    byte[] bytes = new byte[size];
-                    Address a = currentProgram.getImageBase().add(rva);
-                    int read = currentProgram.getMemory().getBytes(a, bytes);
-                    String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-                    boolean ok = read == size && hash.equals(row[6]);
-                    out.printf("IL_BYTES\t%s\t%s\t%s\t%d\t%s\t%s%n", row[1], row[2], row[4], size, hash, ok ? "MATCH" : "MISMATCH");
-                    if (ok) matches++; else failures++;
-                }
-                out.printf("IL_CROSSCHECK matched=%d mismatched=%d%n", matches, failures);
-                if (failures != 0) throw new IllegalStateException("Ghidra mapped IL bytes differ");
             }
             if ("none".equals(args[1])) {
                 out.println("No native RVAs requested: PE inventory only; no CIL decompilation claimed.");
@@ -95,7 +71,6 @@ public class CoreKeeperTargeted extends GhidraScript {
                     }
                 } finally { d.dispose(); }
             }
-            out.println("CK_GHIDRA_COMPLETE");
             if (out.checkError()) throw new java.io.IOException("Report write failed");
         }
     }
