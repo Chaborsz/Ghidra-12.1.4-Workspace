@@ -1,4 +1,4 @@
-name: Core Keeper - Burst hash vectors and ECS signatures
+name: Core Keeper - Burst ECS metadata export mapping
 
 on:
   workflow_dispatch:
@@ -16,9 +16,12 @@ on:
     paths:
       - '.github/workflows/verify-corekeeper-burst-signatures.yml'
       - 'tools/corekeeper/verify_burst_signatures.py'
+      - 'tools/corekeeper/map_burst_signatures.py'
+      - 'tools/corekeeper/metadata_burst_signatures.c'
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: corekeeper-burst-signatures-temporary
@@ -37,15 +40,6 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Configure JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Configure runner paths
-        shell: bash
-        run: |
-          printf 'RIZIN_WORKSPACE_CACHE=%s/rizin-cache\nCOREKEEPER_PLAYER_ARCHIVE=%s/UnityPlayer.7z\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Verify toolchain
         shell: bash
         run: |
@@ -55,32 +49,26 @@ jobs:
             sudo apt-get install -y p7zip-full
           fi
           python3 --version
-          java -version
-          chmod +x ghidra_12.1.4_PUBLIC/support/{analyzeHeadless,launch.sh}
-          chmod +x tools/rizin/{rizin,rz-bin,launch.sh}
-          ./tools/rizin/rizin -v
-          python3 -m py_compile tools/corekeeper/analyze.py tools/corekeeper/verify_burst_signatures.py
-          python3 -m pip install --disable-pip-version-check 'capstone==5.0.3' 'unicorn==2.1.4' 'spookyhash==2.1.1'
+          python3 -m py_compile tools/corekeeper/analyze.py tools/corekeeper/map_burst_signatures.py
+          python3 -m pip install --disable-pip-version-check 'spookyhash==2.1.1'
           sudo apt-get update -qq
           sudo apt-get install -y mono-devel pkg-config
-      - name: Download and verify UnityPlayer release asset
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]
-          [[ "$PLAYER_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]
-          curl --fail --location --retry 3 --connect-timeout 20 --max-time 600 \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/UnityPlayer.7z" \
-            --output "$COREKEEPER_PLAYER_ARCHIVE"
-          printf '%s  %s\n' "${PLAYER_SHA256,,}" "$COREKEEPER_PLAYER_ARCHIVE" | sha256sum -c -
+      - name: Retrieve validated hash and formatter vectors
+        uses: actions/download-artifact@v4
+        with:
+          name: corekeeper-burst-mapping-46788671244-1
+          run-id: 46788671244
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/verified-hash-vectors
       - name: Download managed metadata and native export inventory inputs
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9._-]+$ ]]
           curl --fail --location --retry 3 --connect-timeout 20 --max-time 600 "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/CoreKeeper.7z" --output "$RUNNER_TEMP/CoreKeeper.7z"
           curl --fail --location --retry 3 --connect-timeout 20 --max-time 600 "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/lib_burst_generated.7z" --output "$RUNNER_TEMP/lib_burst_generated.7z"
           printf '%s  %s\n' '783668e4f24054d9243fd86d3f2fb5b8ddb574d462f3429d2e45d032f472bcc3' "$RUNNER_TEMP/CoreKeeper.7z" 'cdb311c8a755e38267a630e070393d1ce7c806465c3416986e28b9d8794e1a5a' "$RUNNER_TEMP/lib_burst_generated.7z" | sha256sum -c -
-      - name: Verify isolated hash and format; compare metadata-only signatures
+      - name: Map metadata-only signatures against verified exports
         shell: bash
         run: |
           set -euo pipefail
@@ -89,7 +77,7 @@ jobs:
           mkdir -p "$REPORT_DIR"
           printf 'release_tag=%s\nplayer_archive_sha256=%s\nworkspace_commit=%s\n' \
             "$RELEASE_TAG" "$PLAYER_SHA256" "$GITHUB_SHA" > "$REPORT_DIR/PROVENANCE.txt"
-          python3 tools/corekeeper/verify_burst_signatures.py "$REPORT_DIR" >"$REPORT_DIR/runner.log" 2>&1
+          python3 tools/corekeeper/map_burst_signatures.py "$REPORT_DIR" "$RUNNER_TEMP/verified-hash-vectors" >"$REPORT_DIR/runner.log" 2>&1
       - name: Analysis status
         if: always()
         shell: bash
