@@ -9,6 +9,10 @@
 #include <mono/metadata/mono-config.h>
 #include <mono/utils/mono-publib.h>
 #include <stdint.h>
+/* Mono 6.8 exports this API but its installed public headers omit the declaration.
+ * Use the verified assembly-qualified format value (3), preserving the ABI. */
+extern char *mono_type_get_name_full(MonoType *type, int format);
+#define CK_MONO_TYPE_NAME_FORMAT_ASSEMBLY_QUALIFIED 3
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +25,7 @@ static void emit(MonoMethod *m, const char *origin, unsigned token) {
     if(!m) return;
     MonoClass *cl=mono_method_get_class(m);
     if(!cl) return;
-    char *owner=mono_type_get_name_full(mono_class_get_type(cl),MONO_TYPE_NAME_FORMAT_ASSEMBLY_QUALIFIED);
+    char *owner=mono_type_get_name_full(mono_class_get_type(cl),CK_MONO_TYPE_NAME_FORMAT_ASSEMBLY_QUALIFIED);
     if(!owner) return;
     if(!relevant(owner)) { mono_free(owner); return; }
     MonoMethodSignature *sig=mono_method_signature(m);
@@ -30,7 +34,7 @@ static void emit(MonoMethod *m, const char *origin, unsigned token) {
     printf("%s\t%08x\t%s::%s(",origin,token,owner,mono_method_get_name(m));
     int first=1;
     while((p=mono_signature_get_params(sig,&iter))) {
-        char *n=mono_type_get_name_full(p,MONO_TYPE_NAME_FORMAT_ASSEMBLY_QUALIFIED);
+        char *n=mono_type_get_name_full(p,CK_MONO_TYPE_NAME_FORMAT_ASSEMBLY_QUALIFIED);
         printf("%s%s",first?"":"|",n?n:"<UNRESOLVED>");
         first=0;
         if(n)mono_free(n);
