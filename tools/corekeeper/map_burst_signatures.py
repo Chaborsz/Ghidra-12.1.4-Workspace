@@ -47,7 +47,6 @@ def main():
         # use installed Mono as a candidate generator, not as Unity's runtime.
         # Extract only DLL entries from verified archive, with existing safe extractor.
         archive=Path(os.environ["RUNNER_TEMP"])/"CoreKeeper.7z"
-        import shutil
         seven=shutil.which("7zz") or shutil.which("7z")
         listing=subprocess.check_output([seven,"l","-slt","-ba",str(archive)],timeout=180).decode(errors="replace")
         selected={Path(x.replace("\\","/")).name for x in re.findall(r"(?m)^Path = (.*\.dll)\r?$",listing)}
