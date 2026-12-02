@@ -17,7 +17,7 @@ on:
       - '.github/workflows/verify-corekeeper-burst-signatures.yml'
       - 'tools/corekeeper/verify_burst_signatures.py'
       - 'tools/corekeeper/map_burst_signatures.py'
-      - 'tools/corekeeper/metadata_burst_signatures.c'
+      - 'tools/corekeeper/metadata_burst_signatures.cs'
 
 permissions:
   contents: read
@@ -52,7 +52,9 @@ jobs:
           python3 -m py_compile tools/corekeeper/analyze.py tools/corekeeper/map_burst_signatures.py
           python3 -m pip install --disable-pip-version-check 'spookyhash==2.1.1'
           sudo apt-get update -qq
-          sudo apt-get install -y mono-devel pkg-config
+          sudo apt-get install -y mono-devel
+          mcs --version
+          mono --version
       - name: Retrieve validated hash and formatter vectors
         uses: actions/download-artifact@v4
         with:
